@@ -1,0 +1,10 @@
+[package]
+name = "option_parser"
+version = "0.1.0"
+edition = "2021"
+description = "Streaming command-line and config-file option parser."
+license = "MIT"
+repository = "https://github.com/jake-stewart/option-parser-rs"
+readme = "readme.md"
+keywords = ["cli", "args", "options", "config", "parser"]
+categories = ["command-line-interface", "config"]
