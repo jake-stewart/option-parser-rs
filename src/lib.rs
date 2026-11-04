@@ -3,10 +3,11 @@
 use std::str::FromStr;
 
 fn ordinal_suffix(n: i32) -> &'static str {
-    match n % 10 {
-        1 => "st",
-        2 => "nd",
-        3 => "rd",
+    match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
         _ => "th",
     }
 }
