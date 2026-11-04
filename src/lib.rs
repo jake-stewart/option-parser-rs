@@ -266,6 +266,55 @@ impl<'a, S: MaybeUtf8 + ?Sized> ArgParser<'a, S> {
         }
         Ok(Some(self.arg.arg))
     }
+
+    fn next_value(&mut self, take_next_arg: bool) -> Result<Option<&'a S>, Error> {
+        if let Arg::Positional(_) = self.arg.arg {
+            if self.long_flag_value.is_some() {
+                return Err(Error::new(format!(
+                    "unexpected value for {}",
+                    self.arg.name()
+                )));
+            }
+            self.positional_idx += 1;
+            self.arg.n = self.positional_idx;
+        } else {
+            self.arg.n += 1;
+            if let Some(value) = self.long_flag_value {
+                self.next_arg();
+                return Ok(Some(value));
+            }
+        }
+        if let Some(short_flag_idx) = self.short_flag_idx {
+            let arg = self.raw_arg.unwrap();
+            let bytes = arg.bytes();
+            if short_flag_idx < bytes.len() {
+                if bytes[short_flag_idx] == b'=' {
+                    self.next_arg();
+                    return Ok(Some(arg.slice(short_flag_idx + 1, bytes.len())));
+                }
+                for i in short_flag_idx + 1..bytes.len() {
+                    if bytes[i].is_ascii_alphabetic() {
+                        self.short_flag_idx = Some(i);
+                        return Ok(Some(arg.slice(short_flag_idx, i)));
+                    }
+                }
+                self.next_arg();
+                return Ok(Some(arg.slice(short_flag_idx, bytes.len())));
+            }
+            self.next_arg();
+        }
+        if !take_next_arg {
+            return Ok(None);
+        }
+        if self.raw_arg.is_none() {
+            self.next_arg();
+        }
+        if let Some(arg) = self.raw_arg {
+            self.next_arg();
+            return Ok(Some(arg));
+        }
+        Ok(None)
+    }
 }
 
 impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ArgParser<'a, S> {
@@ -317,49 +366,15 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ArgParser<'a, S> {
     }
 
     fn optional_raw(&mut self) -> Result<Option<&'a S>, Error> {
-        if let Arg::Positional(_) = self.arg.arg {
-            if self.long_flag_value.is_some() {
-                return Err(Error::new(format!(
-                    "unexpected value for {}",
-                    self.arg.name()
-                )));
-            }
-            self.positional_idx += 1;
-            self.arg.n = self.positional_idx;
-        } else {
-            self.arg.n += 1;
-            if let Some(value) = self.long_flag_value {
-                self.next_arg();
-                return Ok(Some(value));
-            }
+        let take_next_arg = matches!(self.arg.arg, Arg::Positional(_));
+        self.next_value(take_next_arg)
+    }
+
+    fn raw(&mut self) -> Result<&'a S, Error> {
+        match self.next_value(true)? {
+            Some(value) => Ok(value),
+            None => Err(Error::invalid(self.arg, "no value provided")),
         }
-        if let Some(short_flag_idx) = self.short_flag_idx {
-            let arg = self.raw_arg.unwrap();
-            let bytes = arg.bytes();
-            if short_flag_idx < bytes.len() {
-                if bytes[short_flag_idx] == b'=' {
-                    self.next_arg();
-                    return Ok(Some(arg.slice(short_flag_idx + 1, bytes.len())));
-                }
-                for i in short_flag_idx + 1..bytes.len() {
-                    if bytes[i].is_ascii_alphabetic() {
-                        self.short_flag_idx = Some(i);
-                        return Ok(Some(arg.slice(short_flag_idx, i)));
-                    }
-                }
-                self.next_arg();
-                return Ok(Some(arg.slice(short_flag_idx, bytes.len())));
-            }
-            self.next_arg();
-        }
-        if self.raw_arg.is_none() {
-            self.next_arg();
-        }
-        if let Some(arg) = self.raw_arg {
-            self.next_arg();
-            return Ok(Some(arg));
-        }
-        Ok(None)
     }
 
     fn arg(&self) -> ArgDetails<'a, S> {
