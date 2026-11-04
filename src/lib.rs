@@ -2,86 +2,6 @@
 
 use std::str::FromStr;
 
-/// Reads a config file and returns its tokens as a flat argument list.
-pub fn read_config_file(path: &str) -> std::io::Result<Vec<String>> {
-    use std::io::BufRead;
-    let file = std::fs::File::open(path)?;
-    let mut reader = std::io::BufReader::new(file);
-    let mut tokens = Vec::new();
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => tokenize_config_line(&line, &mut tokens),
-        }
-    }
-    Ok(tokens)
-}
-
-fn tokenize_config_line(line: &str, tokens: &mut Vec<String>) {
-    let mut chars = line.chars().peekable();
-    let mut first = true;
-    loop {
-        while chars.peek().is_some_and(|c| matches!(c, ' ' | '\t')) {
-            chars.next();
-        }
-        let Some(&next) = chars.peek() else {
-            break;
-        };
-        if matches!(next, '#' | '\n' | '\r') {
-            break;
-        }
-        let mut token = String::new();
-        if first && next != '-' {
-            token.push_str("--");
-        }
-        first = false;
-        loop {
-            let Some(&c) = chars.peek() else {
-                break;
-            };
-            if matches!(c, '#' | ' ' | '\t' | '\n' | '\r') {
-                break;
-            }
-            chars.next();
-            match c {
-                '"' => loop {
-                    let Some(c) = chars.next() else {
-                        break;
-                    };
-                    match c {
-                        '"' => break,
-                        '\\' => match chars.next() {
-                            Some('"') => token.push('"'),
-                            Some('\\') => token.push('\\'),
-                            Some('n') => token.push('\n'),
-                            Some('t') => token.push('\t'),
-                            Some(c) => {
-                                token.push('\\');
-                                token.push(c);
-                            }
-                            None => {}
-                        },
-                        c => token.push(c),
-                    }
-                },
-                '\'' => loop {
-                    let Some(c) = chars.next() else {
-                        break;
-                    };
-                    if c == '\'' {
-                        break;
-                    }
-                    token.push(c);
-                },
-                c => token.push(c),
-            }
-        }
-        tokens.push(token);
-    }
-}
-
 fn ordinal_suffix(n: i32) -> &'static str {
     match n % 10 {
         1 => "st",
@@ -183,19 +103,128 @@ impl MaybeUtf8 for [u8] {
     }
 }
 
-/// Streaming parser for command-line flags, positional arguments, and config-file tokens.
-pub struct OptionParser<'a, S: ?Sized> {
+/// Streaming option consumer surface, implemented by [`ArgParser`] and [`ConfigParser`].
+pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized> {
+    /// Advances to the next flag or positional argument, returning [`None`] at end of input.
+    fn parse_arg(&mut self) -> Result<Option<Arg<'a, S>>, Error>;
+
+    /// Consumes the next value for the current argument verbatim, returning [`None`] if absent.
+    fn optional_raw(&mut self) -> Result<Option<&'a S>, Error>;
+
+    /// Returns details for the current argument.
+    fn arg(&self) -> ArgDetails<'a, S>;
+
+    /// Returns whether this parser reads a config file.
+    fn is_config(&self) -> bool;
+
+    /// Errors if the current option was supplied via a config file.
+    fn cli_only(&self) -> Result<(), Error> {
+        if self.is_config() {
+            Err(Error::new(format!(
+                "{} cannot be used as a config option",
+                self.arg().name()
+            )))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Errors if the current option was supplied on the CLI.
+    fn config_only(&self) -> Result<(), Error> {
+        if !self.is_config() {
+            Err(Error::new(format!(
+                "{} cannot be used as a cli option",
+                String::from_utf8_lossy(self.arg().value.bytes())
+            )))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Like [`OptionParser::optional_raw`] but errors when no value is available.
+    fn raw(&mut self) -> Result<&'a S, Error> {
+        match self.optional_raw()? {
+            Some(value) => Ok(value),
+            None => Err(Error::invalid(self.arg(), "no value provided")),
+        }
+    }
+
+    /// Consumes the next value for the current argument and parses it via [`FromStr`], returning [`None`] if absent.
+    fn optional_value<T: FromStr>(&mut self) -> Result<Option<T>, Error>
+    where
+        <T as FromStr>::Err: std::error::Error + Send + Sync + 'static,
+    {
+        match self.optional_raw()? {
+            None => Ok(None),
+            Some(value) => Ok(Some(typed_value(self.arg(), value)?)),
+        }
+    }
+
+    /// Like [`OptionParser::optional_value`] but errors when no value is available.
+    fn parse_value<T: FromStr>(&mut self) -> Result<T, Error>
+    where
+        <T as FromStr>::Err: std::error::Error + Send + Sync + 'static,
+    {
+        let value = self.raw()?;
+        typed_value(self.arg(), value)
+    }
+
+    /// Runs `callback` against `value` and converts a returned reason into an [`Error`] tied to the current argument.
+    fn validate<T, R: ToString, F: FnOnce(&T) -> Option<R>>(
+        &mut self,
+        value: &T,
+        callback: F,
+    ) -> Result<(), Error> {
+        match callback(value) {
+            Some(reason) => Err(Error::invalid(self.arg(), &reason.to_string())),
+            None => Ok(()),
+        }
+    }
+
+    /// Builds an "unexpected option" error for the current argument.
+    #[must_use]
+    fn unexpected(&self) -> Result<(), Error> {
+        let arg = self.arg();
+        Err(if self.is_config() {
+            Error::new(format!(
+                "unexpected option: {}",
+                String::from_utf8_lossy(arg.value.bytes())
+            ))
+        } else {
+            match arg.arg {
+                Arg::Positional(_) => Error::new(format!("unexpected {}", arg.name())),
+                Arg::Flag(_) => Error::new(format!("unexpected flag: {}", arg.name())),
+            }
+        })
+    }
+}
+
+fn typed_value<'a, T: FromStr, S: MaybeUtf8 + ?Sized>(
+    arg: ArgDetails<'a, S>,
+    value: &'a S,
+) -> Result<T, Error>
+where
+    <T as FromStr>::Err: std::error::Error + Send + Sync + 'static,
+{
+    let value = value
+        .utf8()
+        .map_err(|e| Error::invalid(arg, &e.to_string()))?;
+    T::from_str(value).map_err(|e| Error::invalid(arg, &e.to_string()))
+}
+
+/// Streaming parser for command-line flags and positional arguments.
+pub struct ArgParser<'a, S: ?Sized> {
     raw_args: std::slice::Iter<'a, &'a S>,
     raw_arg: Option<&'a S>,
     short_flag_idx: Option<usize>,
     long_flag_value: Option<&'a S>,
     positional_idx: usize,
     arg: ArgDetails<'a, S>,
-    config_mode: bool,
 }
 
-impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> {
-    fn new(args: &'a [&'a S], config_mode: bool) -> Self {
+impl<'a, S: MaybeUtf8 + ?Sized> ArgParser<'a, S> {
+    /// Returns a parser over CLI-style arguments.
+    pub fn new(args: &'a [&'a S]) -> Self {
         let mut parser = Self {
             raw_args: args.iter(),
             raw_arg: None,
@@ -208,7 +237,6 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> {
                 arg: Arg::Positional(S::empty()),
                 flag_type: FlagType::Short,
             },
-            config_mode,
         };
         parser.next_arg();
         parser
@@ -237,60 +265,10 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> {
         }
         Ok(Some(self.arg.arg))
     }
-
-    fn typed_value<T: FromStr>(&self, value: &'a S) -> Result<T, Error>
-    where
-        <T as FromStr>::Err: std::error::Error + Send + Sync + 'static,
-    {
-        let value = value
-            .utf8()
-            .map_err(|e| Error::invalid(self.arg, &e.to_string()))?;
-        T::from_str(value).map_err(|e| Error::invalid(self.arg, &e.to_string()))
-    }
 }
 
-impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> {
-    /// Returns a parser over CLI-style arguments.
-    pub fn args(args: &'a [&'a S]) -> Self {
-        Self::new(args, false)
-    }
-
-    /// Returns a parser over config-file tokens.
-    pub fn config(args: &'a [&'a S]) -> Self {
-        Self::new(args, true)
-    }
-
-    /// Returns whether this parser was constructed from config-file tokens.
-    pub fn is_config(&self) -> bool {
-        self.config_mode
-    }
-
-    /// Errors if the current option was supplied via a config file.
-    pub fn cli_only(&self) -> Result<(), Error> {
-        if self.config_mode {
-            Err(Error::new(format!(
-                "{} cannot be used as a config option",
-                self.arg.name()
-            )))
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Errors if the current option was supplied on the CLI.
-    pub fn config_only(&self) -> Result<(), Error> {
-        if !self.config_mode {
-            Err(Error::new(format!(
-                "{} cannot be used as a cli option",
-                String::from_utf8_lossy(self.arg.value.bytes())
-            )))
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Advances to the next flag or positional argument, returning [`None`] at end of input.
-    pub fn parse_arg(&mut self) -> Result<Option<Arg<'a, S>>, Error> {
+impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ArgParser<'a, S> {
+    fn parse_arg(&mut self) -> Result<Option<Arg<'a, S>>, Error> {
         if let Some(short_flag_idx) = self.short_flag_idx {
             let arg = self.raw_arg.unwrap();
             let bytes = arg.bytes();
@@ -329,13 +307,6 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> {
                     self.arg = ArgDetails::flag(name, FlagType::Short);
                     return Ok(Some(self.arg.arg));
                 }
-                if self.config_mode {
-                    return Err(Error::new(format!(
-                        "unexpected value for {}: {}",
-                        String::from_utf8_lossy(self.arg.value.bytes()),
-                        String::from_utf8_lossy(bytes)
-                    )));
-                }
                 self.next_arg();
                 self.positional_idx += 1;
                 self.arg = ArgDetails::positional(arg, self.positional_idx);
@@ -344,8 +315,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> {
         }
     }
 
-    /// Consumes the next value for the current argument verbatim, returning [`None`] if absent.
-    pub fn optional_raw(&mut self) -> Result<Option<&'a S>, Error> {
+    fn optional_raw(&mut self) -> Result<Option<&'a S>, Error> {
         if let Arg::Positional(_) = self.arg.arg {
             if self.long_flag_value.is_some() {
                 return Err(Error::new(format!(
@@ -387,64 +357,126 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> {
         Ok(None)
     }
 
-    /// Like [`OptionParser::optional_raw`] but errors when no value is available.
-    pub fn raw(&mut self) -> Result<&'a S, Error> {
-        match self.optional_raw()? {
-            Some(value) => Ok(value),
-            None => Err(Error::invalid(self.arg, "no value provided")),
+    fn arg(&self) -> ArgDetails<'a, S> {
+        self.arg
+    }
+
+    fn is_config(&self) -> bool {
+        false
+    }
+}
+
+/// Streaming parser over raw config-file source.
+pub struct ConfigParser<'a, S: ?Sized> {
+    source: &'a S,
+    pos: usize,
+    line_start: bool,
+    arg: ArgDetails<'a, S>,
+}
+
+impl<'a, S: MaybeUtf8 + ?Sized> ConfigParser<'a, S> {
+    /// Returns a parser over raw config-file source.
+    pub fn new(source: &'a S) -> Self {
+        Self {
+            source,
+            pos: 0,
+            line_start: true,
+            arg: ArgDetails {
+                value: S::empty(),
+                n: 0,
+                arg: Arg::Positional(S::empty()),
+                flag_type: FlagType::Short,
+            },
         }
     }
 
-    /// Consumes the next value for the current argument and parses it via [`FromStr`], returning [`None`] if absent.
-    pub fn optional_value<T: FromStr>(&mut self) -> Result<Option<T>, Error>
-    where
-        <T as FromStr>::Err: std::error::Error + Send + Sync + 'static,
-    {
-        match self.optional_raw()? {
-            None => Ok(None),
-            Some(value) => Ok(Some(self.typed_value(value)?)),
+    fn peek(&mut self) -> Option<u8> {
+        let bytes = self.source.bytes();
+        while let Some(&b) = bytes.get(self.pos) {
+            if b == b' ' || b == b'\t' {
+                self.pos += 1;
+            } else {
+                return Some(b);
+            }
         }
+        None
     }
 
-    /// Like [`OptionParser::optional_value`] but errors when no value is available.
-    pub fn parse_value<T: FromStr>(&mut self) -> Result<T, Error>
-    where
-        <T as FromStr>::Err: std::error::Error + Send + Sync + 'static,
-    {
-        let value = self.raw()?;
-        self.typed_value(value)
-    }
-
-    /// Runs `callback` against `value` and converts a returned reason into an [`Error`] tied to the current argument.
-    pub fn validate<T, R: ToString, F: FnOnce(&T) -> Option<R>>(
-        &mut self,
-        value: &T,
-        callback: F,
-    ) -> Result<(), Error> {
-        match callback(value) {
-            Some(reason) => Err(Error::invalid(self.arg, &reason.to_string())),
-            None => Ok(()),
-        }
-    }
-
-    /// Builds an "unexpected option" error for the current argument.
-    #[must_use]
-    pub fn unexpected(&self) -> Result<(), Error> {
-        Err(if self.config_mode {
-            Error::new(format!(
-                "unexpected option: {}",
-                String::from_utf8_lossy(self.arg.value.bytes())
-            ))
-        } else {
-            match self.arg.arg {
-                Arg::Positional(_) => {
-                    Error::new(format!("unexpected {}", self.arg.name()))
-                }
-                Arg::Flag(_) => {
-                    Error::new(format!("unexpected flag: {}", self.arg.name()))
+    fn lex_token(&mut self, first: u8) -> Result<&'a S, Error> {
+        let bytes = self.source.bytes();
+        self.line_start = false;
+        if first == b'"' || first == b'\'' {
+            let start = self.pos + 1;
+            for i in start..bytes.len() {
+                if bytes[i] == first {
+                    self.pos = i + 1;
+                    return Ok(self.source.slice(start, i));
                 }
             }
-        })
+            Err(Error::new("unclosed quote".to_string()))
+        } else {
+            let start = self.pos;
+            let mut i = start;
+            while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'#') {
+                i += 1;
+            }
+            self.pos = i;
+            Ok(self.source.slice(start, i))
+        }
+    }
+}
+
+impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ConfigParser<'a, S> {
+    fn parse_arg(&mut self) -> Result<Option<Arg<'a, S>>, Error> {
+        loop {
+            let Some(b) = self.peek() else {
+                return Ok(None);
+            };
+            match b {
+                b'#' => {
+                    let bytes = self.source.bytes();
+                    while self.pos < bytes.len() && bytes[self.pos] != b'\n' {
+                        self.pos += 1;
+                    }
+                }
+                b'\n' | b'\r' => {
+                    self.pos += 1;
+                    self.line_start = true;
+                }
+                _ => {
+                    if self.line_start {
+                        let token = self.lex_token(b)?;
+                        let bytes = token.bytes();
+                        let dashes = bytes.iter().take(2).take_while(|&&b| b == b'-').count();
+                        let name = token.slice(dashes, bytes.len());
+                        self.arg = ArgDetails::flag(name, FlagType::Long);
+                        return Ok(Some(self.arg.arg));
+                    }
+                    let token = self.lex_token(b)?;
+                    return Err(Error::new(format!(
+                        "unexpected value for {}: {}",
+                        String::from_utf8_lossy(self.arg.value.bytes()),
+                        String::from_utf8_lossy(token.bytes())
+                    )));
+                }
+            }
+        }
+    }
+
+    fn optional_raw(&mut self) -> Result<Option<&'a S>, Error> {
+        self.arg.n += 1;
+        match self.peek() {
+            None | Some(b'#') | Some(b'\n') | Some(b'\r') => Ok(None),
+            Some(b) => Ok(Some(self.lex_token(b)?)),
+        }
+    }
+
+    fn arg(&self) -> ArgDetails<'a, S> {
+        self.arg
+    }
+
+    fn is_config(&self) -> bool {
+        true
     }
 }
 
