@@ -336,6 +336,10 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ArgParser<'a, S> {
             let arg = self.raw_arg.unwrap();
             let bytes = arg.bytes();
             if short_flag_idx < bytes.len() {
+                if bytes[short_flag_idx] == b'=' {
+                    self.next_arg();
+                    return Ok(Some(arg.slice(short_flag_idx + 1, bytes.len())));
+                }
                 for i in short_flag_idx + 1..bytes.len() {
                     if bytes[i].is_ascii_alphabetic() {
                         self.short_flag_idx = Some(i);
