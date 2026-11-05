@@ -52,9 +52,8 @@ the parsers are generic over their input form via `MaybeUtf8`, implemented for
 exactly `str` and `[u8]`. cli input is `&[&str]` or `&[&[u8]]`, a config source
 is `&str` or `&[u8]`, and every flag name and value keeps that form, str input
 yields `&str` and `Arg::Flag("n")` patterns, byte input yields `&[u8]` and
-`Arg::Flag(b"n")`. `.raw()` on a value gives it verbatim in the input form,
-`.utf8()` gives a str, free on str, validated on bytes. `.parse()` layers
-`FromStr` on top of `.utf8()`, so str input never pays utf-8 validation and a
+`Arg::Flag(b"n")`. `.raw()` on a value gives it verbatim in the input form.
+`.parse()` applies `FromStr`, so str input never pays utf-8 validation and a
 decode error is reported against the flag that owns it.
 
 ### config example
