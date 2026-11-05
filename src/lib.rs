@@ -634,12 +634,6 @@ impl<'a, S: ?Sized> ArgDetails<'a, S> {
     }
 }
 
-impl<'a, S: MaybeUtf8 + ?Sized> PartialEq<&str> for ArgDetails<'a, S> {
-    fn eq(&self, other: &&str) -> bool {
-        self.arg.name().bytes() == other.as_bytes()
-    }
-}
-
 impl<'a, S: MaybeUtf8 + ?Sized> std::fmt::Display for ArgDetails<'a, S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.arg {
