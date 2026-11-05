@@ -174,7 +174,7 @@ pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized>: sealed::Parser<'a, S> {
         if !self.is_config() {
             Err(Error::new(format!(
                 "{} cannot be used as a cli option",
-                String::from_utf8_lossy(self.arg().arg.name().bytes())
+                self.arg()
             )))
         } else {
             Ok(())
@@ -502,7 +502,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ConfigParser<'a, S> {
             let bytes = token.bytes();
             let dashes = bytes.iter().take(2).take_while(|&&b| b == b'-').count();
             let name = token.slice(dashes, bytes.len());
-            self.arg = ArgDetails::flag(name, FlagType::Long);
+            self.arg = ArgDetails::flag(name, FlagType::Config);
             return Ok(Some(self.arg.arg));
         }
         let token = self.lex_token(b)?;
@@ -555,6 +555,8 @@ enum FlagType {
     Short,
     /// Double-dash long flag like `--foo`.
     Long,
+    /// Config option like `foo`.
+    Config,
 }
 
 /// A parsed argument, either a named flag or a positional value.
@@ -647,6 +649,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> std::fmt::Display for ArgDetails<'a, S> {
                 let dashes = match self.flag_type {
                     FlagType::Short => "-",
                     FlagType::Long => "--",
+                    FlagType::Config => "",
                 };
                 write!(f, "{}{}", dashes, String::from_utf8_lossy(name.bytes()))
             }
