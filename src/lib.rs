@@ -25,11 +25,7 @@ impl std::fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {
-    fn description(&self) -> &str {
-        self.message.as_str()
-    }
-}
+impl std::error::Error for Error {}
 
 impl Error {
     fn invalid<S: MaybeUtf8 + ?Sized>(arg: ArgDetails<S>, reason: &str) -> Self {
@@ -52,8 +48,10 @@ impl Error {
     }
 
     /// Constructs an error with a custom message.
-    pub fn new(message: String) -> Self {
-        Self { message }
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
     }
 }
 
@@ -472,7 +470,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> ConfigParser<'a, S> {
                     return Ok(self.source.slice(start, i));
                 }
             }
-            Err(Error::new("unclosed quote".to_string()))
+            Err(Error::new("unclosed quote"))
         } else {
             let start = self.pos;
             let mut i = start;
