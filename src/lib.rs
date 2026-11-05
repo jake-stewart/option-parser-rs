@@ -183,7 +183,7 @@ pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized>: sealed::Parser<'a, S> {
 
     /// Runs `callback` against `value` and converts a returned reason into an [`Error`] tied to the current argument.
     fn validate<T, R: ToString, F: FnOnce(&T) -> Option<R>>(
-        &mut self,
+        &self,
         value: &T,
         callback: F,
     ) -> Result<(), Error> {
