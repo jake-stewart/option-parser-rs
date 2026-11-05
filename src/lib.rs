@@ -357,7 +357,8 @@ impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ArgParser<'a, S> {
     fn next_raw_arg(&mut self) -> Result<Option<Value<'a, S>>, Error> {
         if let Some(short_flag_idx) = self.short_flag_idx {
             if short_flag_idx < self.raw_arg().unwrap().bytes().len() {
-                return Err(self.unexpected_value());
+                self.parse_arg()?;
+                self.unexpected()?;
             }
             self.advance();
         }
