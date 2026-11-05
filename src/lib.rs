@@ -227,7 +227,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> Value<'a, S> {
     /// Parses the value via [`FromStr`].
     pub fn parse<T: FromStr>(self) -> Result<T, Error>
     where
-        <T as FromStr>::Err: std::error::Error + Send + Sync + 'static,
+        <T as FromStr>::Err: std::fmt::Display,
     {
         let value = self
             .value
