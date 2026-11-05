@@ -208,6 +208,7 @@ pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized>: sealed::Parser<'a, S> {
 }
 
 /// A value consumed from the input, tied to its argument for error messages.
+#[derive(Debug)]
 pub struct Value<'a, S: ?Sized> {
     value: &'a S,
     arg: ArgDetails<'a, S>,
@@ -559,7 +560,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ConfigParser<'a, S> {
 }
 
 /// Whether a flag is short or long form.
-#[derive(Eq, PartialEq, Clone, Copy)]
+#[derive(Debug, Eq, PartialEq, Clone, Copy)]
 pub enum FlagType {
     /// Single-dash short flag like `-f`.
     Short,
@@ -568,6 +569,7 @@ pub enum FlagType {
 }
 
 /// A parsed argument, either a named flag or a positional value.
+#[derive(Debug)]
 pub enum Arg<'a, S: ?Sized> {
     /// Named flag.
     Flag(&'a S),
@@ -606,6 +608,7 @@ impl<'a, S: ?Sized> Arg<'a, S> {
 }
 
 /// A parsed argument with diagnostic metadata.
+#[derive(Debug)]
 pub struct ArgDetails<'a, S: ?Sized> {
     /// Raw value as it appeared on the command line or in the config file.
     pub value: &'a S,
