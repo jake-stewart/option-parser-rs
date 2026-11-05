@@ -56,7 +56,7 @@ impl Error {
 }
 
 /// Parser input, utf8 or not utf8 encoded.
-pub trait MaybeUtf8: 'static {
+pub trait MaybeUtf8: sealed::Sealed + 'static {
     /// Returns the underlying bytes.
     fn bytes(&self) -> &[u8];
     /// Returns the value as utf8, str verbatim, bytes validated.
@@ -105,6 +105,12 @@ impl MaybeUtf8 for [u8] {
 
 mod sealed {
     use super::{Arg, Error, Value};
+
+    pub trait Sealed {}
+
+    impl Sealed for str {}
+
+    impl Sealed for [u8] {}
 
     pub trait Parser<'a, S: ?Sized> {
         fn parse_arg(&mut self) -> Result<Option<Arg<'a, S>>, Error>;
@@ -168,7 +174,7 @@ pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized>: sealed::Parser<'a, S> {
         if !self.is_config() {
             Err(Error::new(format!(
                 "{} cannot be used as a cli option",
-                String::from_utf8_lossy(self.arg().value.bytes())
+                String::from_utf8_lossy(self.arg().arg.name().bytes())
             )))
         } else {
             Ok(())
@@ -194,7 +200,7 @@ pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized>: sealed::Parser<'a, S> {
         Err(if self.is_config() {
             Error::new(format!(
                 "unexpected option: {}",
-                String::from_utf8_lossy(arg.value.bytes())
+                String::from_utf8_lossy(arg.arg.name().bytes())
             ))
         } else {
             match arg.arg {
@@ -270,7 +276,6 @@ impl<'a, S: MaybeUtf8 + ?Sized> ArgParser<'a, S> {
             long_flag_value: None,
             positional_idx: 0,
             arg: ArgDetails {
-                value: S::empty(),
                 n: 0,
                 arg: Arg::Positional(S::empty()),
                 flag_type: FlagType::Short,
@@ -428,7 +433,6 @@ impl<'a, S: MaybeUtf8 + ?Sized> ConfigParser<'a, S> {
             line_start: true,
             positional_idx: 0,
             arg: ArgDetails {
-                value: S::empty(),
                 n: 0,
                 arg: Arg::Positional(S::empty()),
                 flag_type: FlagType::Short,
@@ -506,7 +510,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ConfigParser<'a, S> {
         let token = self.lex_token(b)?;
         Err(Error::new(format!(
             "unexpected value for {}: {}",
-            String::from_utf8_lossy(self.arg.value.bytes()),
+            String::from_utf8_lossy(self.arg.arg.name().bytes()),
             String::from_utf8_lossy(token.bytes())
         )))
     }
@@ -548,7 +552,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ConfigParser<'a, S> {
 
 /// Whether a flag is short or long form.
 #[derive(Debug, Eq, PartialEq, Clone, Copy)]
-pub enum FlagType {
+enum FlagType {
     /// Single-dash short flag like `-f`.
     Short,
     /// Double-dash long flag like `--foo`.
@@ -597,8 +601,6 @@ impl<'a, S: ?Sized> Arg<'a, S> {
 /// A parsed argument with diagnostic metadata.
 #[derive(Debug)]
 pub struct ArgDetails<'a, S: ?Sized> {
-    /// Raw value as it appeared on the command line or in the config file.
-    pub value: &'a S,
     /// Parsed argument form, flag or positional.
     pub arg: Arg<'a, S>,
     flag_type: FlagType,
@@ -616,7 +618,6 @@ impl<'a, S: ?Sized> Copy for ArgDetails<'a, S> {}
 impl<'a, S: ?Sized> ArgDetails<'a, S> {
     fn flag(name: &'a S, flag_type: FlagType) -> ArgDetails<'a, S> {
         Self {
-            value: name,
             arg: Arg::Flag(name),
             flag_type,
             n: 0,
@@ -625,7 +626,6 @@ impl<'a, S: ?Sized> ArgDetails<'a, S> {
 
     fn positional(value: &'a S, idx: usize) -> ArgDetails<'a, S> {
         Self {
-            value,
             arg: Arg::Positional(value),
             flag_type: FlagType::Short,
             n: idx,
@@ -635,7 +635,7 @@ impl<'a, S: ?Sized> ArgDetails<'a, S> {
 
 impl<'a, S: MaybeUtf8 + ?Sized> PartialEq<&str> for ArgDetails<'a, S> {
     fn eq(&self, other: &&str) -> bool {
-        self.value.bytes() == other.as_bytes()
+        self.arg.name().bytes() == other.as_bytes()
     }
 }
 
