@@ -384,21 +384,10 @@ impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ArgParser<'a, S> {
         if let Some(short_flag_idx) = self.short_flag_idx {
             let arg = self.raw_arg.unwrap();
             let bytes = arg.bytes();
+            self.advance();
             if short_flag_idx < bytes.len() {
-                if bytes[short_flag_idx] == b'=' {
-                    self.advance();
-                    return Ok(Some(arg.slice(short_flag_idx + 1, bytes.len())));
-                }
-                for i in short_flag_idx + 1..bytes.len() {
-                    if bytes[i].is_ascii_alphabetic() {
-                        self.short_flag_idx = Some(i);
-                        return Ok(Some(arg.slice(short_flag_idx, i)));
-                    }
-                }
-                self.advance();
                 return Ok(Some(arg.slice(short_flag_idx, bytes.len())));
             }
-            self.advance();
         }
         if !take_next_arg {
             return Ok(None);

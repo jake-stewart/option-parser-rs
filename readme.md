@@ -25,7 +25,7 @@ while let Some(arg) = parser.next_arg().parse()? {
 }
 ```
 
-handles `-n foo`, `--name foo`, `--name=foo`, `-n=foo`, combined short flags like `-vvc 3`, and positional arguments.
+handles `-n foo`, `--name foo`, `--name=foo`, `-nfoo`, combined short flags like `-vvc 3`, and positional arguments.
 
 ### values and args
 
