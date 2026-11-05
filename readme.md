@@ -15,10 +15,10 @@ let mut name: Option<String> = None;
 let mut count: u32 = 1;
 let mut files: Vec<Vec<u8>> = Vec::new();
 
-while let Some(arg) = parser.parse_arg()? {
+while let Some(arg) = parser.next_arg().parse()? {
     match arg {
-        Arg::Flag(b"n") | Arg::Flag(b"name") => name = Some(parser.parse_value()?),
-        Arg::Flag(b"c") | Arg::Flag(b"count") => count = parser.parse_value()?,
+        Arg::Flag(b"n") | Arg::Flag(b"name") => name = Some(parser.next_value()?.parse()?),
+        Arg::Flag(b"c") | Arg::Flag(b"count") => count = parser.next_value()?.parse()?,
         Arg::Positional(value) => files.push(value.to_vec()),
         _ => parser.unexpected()?,
     }
@@ -27,17 +27,35 @@ while let Some(arg) = parser.parse_arg()? {
 
 handles `-n foo`, `--name foo`, `--name=foo`, `-n=foo`, combined short flags like `-vvc 3`, and positional arguments.
 
+### values and args
+
+a value belongs to the flag just parsed. an arg is the next item in argv.
+
+`parser.next_value()?` takes the attached value or the next arg, `-c3` or `-c 3`.
+`parser.next_optional_value()?` only takes an attached value, `--color=always` or
+`-c3`, so `--color always` leaves `always` as a positional.
+
+`parser.next_arg().raw()?` takes the next arg verbatim, never treated as a flag,
+for everything after `--`:
+
+```rust
+Arg::Positional(b"--") => {
+    while let Some(file) = parser.next_arg().raw()? {
+        files.push(file.raw().to_vec());
+    }
+}
+```
+
 ### str or bytes
 
 the parsers are generic over their input form via `MaybeUtf8`, implemented for
 exactly `str` and `[u8]`. cli input is `&[&str]` or `&[&[u8]]`, a config source
 is `&str` or `&[u8]`, and every flag name and value keeps that form, str input
 yields `&str` and `Arg::Flag("n")` patterns, byte input yields `&[u8]` and
-`Arg::Flag(b"n")`. `parser.raw()?` and `parser.optional_raw()?` consume the
-next value verbatim in the input form, `.utf8()` gives a str, free on str,
-validated on bytes. `parse_value` and `optional_value` layer `FromStr` on top
-of `.utf8()`, so str input never pays utf-8 validation and a decode error is
-reported against the flag that owns it.
+`Arg::Flag(b"n")`. `.raw()` on a value gives it verbatim in the input form,
+`.utf8()` gives a str, free on str, validated on bytes. `.parse()` layers
+`FromStr` on top of `.utf8()`, so str input never pays utf-8 validation and a
+decode error is reported against the flag that owns it.
 
 ### config example
 
@@ -47,7 +65,7 @@ use option_parser::{Arg, ConfigParser, OptionParser};
 let source = std::fs::read_to_string("config")?;
 let mut parser = ConfigParser::new(source.as_str());
 
-while let Some(arg) = parser.parse_arg()? {
+while let Some(arg) = parser.next_arg().parse()? {
     // same match arms as CLI, str patterns
 }
 ```
@@ -79,7 +97,7 @@ cli and the config file with the same match arms:
 use option_parser::{Arg, ArgParser, ConfigParser, Error, OptionParser};
 
 fn handle<'a>(parser: &mut impl OptionParser<'a, str>) -> Result<(), Error> {
-    while let Some(arg) = parser.parse_arg()? {
+    while let Some(arg) = parser.next_arg().parse()? {
         match arg {
             Arg::Flag("help") => {
                 parser.cli_only()?;    // errors if used in config
@@ -87,7 +105,7 @@ fn handle<'a>(parser: &mut impl OptionParser<'a, str>) -> Result<(), Error> {
             }
             Arg::Flag("theme") => {
                 parser.config_only()?; // errors if used on CLI
-                theme = parser.parse_value()?;
+                theme = parser.next_value()?.parse()?;
             }
             _ => parser.unexpected()?,
         }
@@ -102,6 +120,6 @@ handle(&mut ConfigParser::new(source.as_str()))?;
 ### validation
 
 ```rust
-let port: u16 = parser.parse_value()?;
+let port: u16 = parser.next_value()?.parse()?;
 parser.validate(&port, |p| (*p < 1024).then_some("must be >= 1024"))?;
 ```

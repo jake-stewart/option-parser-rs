@@ -1,5 +1,6 @@
 //! Command-line and config-file option parser.
 
+use std::marker::PhantomData;
 use std::str::FromStr;
 
 fn ordinal_suffix(n: i32) -> &'static str {
@@ -104,13 +105,47 @@ impl MaybeUtf8 for [u8] {
     }
 }
 
-/// Streaming option consumer surface, implemented by [`ArgParser`] and [`ConfigParser`].
-pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized> {
-    /// Advances to the next flag or positional argument, returning [`None`] at end of input.
-    fn parse_arg(&mut self) -> Result<Option<Arg<'a, S>>, Error>;
+mod sealed {
+    use super::{Arg, Error, Value};
 
-    /// Consumes the next value for the current argument verbatim, returning [`None`] if absent.
-    fn optional_raw(&mut self) -> Result<Option<&'a S>, Error>;
+    pub trait Parser<'a, S: ?Sized> {
+        fn parse_arg(&mut self) -> Result<Option<Arg<'a, S>>, Error>;
+        fn next_raw_arg(&mut self) -> Result<Option<Value<'a, S>>, Error>;
+        fn flag_value(&mut self, take_next_arg: bool) -> Result<Option<&'a S>, Error>;
+    }
+}
+
+/// Streaming option consumer surface, implemented by [`ArgParser`] and [`ConfigParser`].
+pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized>: sealed::Parser<'a, S> {
+    /// Returns the next argument, consumed by parsing it into an [`Arg`] or taking it verbatim.
+    fn next_arg(&mut self) -> NextArg<'_, 'a, S, Self> {
+        NextArg {
+            parser: self,
+            marker: PhantomData,
+        }
+    }
+
+    /// Consumes the value for the current flag, attached or the next argument, erroring when no value is provided.
+    fn next_value(&mut self) -> Result<Value<'a, S>, Error> {
+        match self.flag_value(true)? {
+            Some(value) => Ok(Value {
+                value,
+                arg: self.arg(),
+            }),
+            None => Err(Error::invalid(self.arg(), "no value provided")),
+        }
+    }
+
+    /// Consumes the value attached to the current flag, returning [`None`] if absent.
+    fn next_optional_value(&mut self) -> Result<Option<Value<'a, S>>, Error> {
+        match self.flag_value(false)? {
+            Some(value) => Ok(Some(Value {
+                value,
+                arg: self.arg(),
+            })),
+            None => Ok(None),
+        }
+    }
 
     /// Returns details for the current argument.
     fn arg(&self) -> ArgDetails<'a, S>;
@@ -140,34 +175,6 @@ pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized> {
         } else {
             Ok(())
         }
-    }
-
-    /// Like [`OptionParser::optional_raw`] but errors when no value is available.
-    fn raw(&mut self) -> Result<&'a S, Error> {
-        match self.optional_raw()? {
-            Some(value) => Ok(value),
-            None => Err(Error::invalid(self.arg(), "no value provided")),
-        }
-    }
-
-    /// Consumes the next value for the current argument and parses it via [`FromStr`], returning [`None`] if absent.
-    fn optional_value<T: FromStr>(&mut self) -> Result<Option<T>, Error>
-    where
-        <T as FromStr>::Err: std::error::Error + Send + Sync + 'static,
-    {
-        match self.optional_raw()? {
-            None => Ok(None),
-            Some(value) => Ok(Some(typed_value(self.arg(), value)?)),
-        }
-    }
-
-    /// Like [`OptionParser::optional_value`] but errors when no value is available.
-    fn parse_value<T: FromStr>(&mut self) -> Result<T, Error>
-    where
-        <T as FromStr>::Err: std::error::Error + Send + Sync + 'static,
-    {
-        let value = self.raw()?;
-        typed_value(self.arg(), value)
     }
 
     /// Runs `callback` against `value` and converts a returned reason into an [`Error`] tied to the current argument.
@@ -200,17 +207,48 @@ pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized> {
     }
 }
 
-fn typed_value<'a, T: FromStr, S: MaybeUtf8 + ?Sized>(
-    arg: ArgDetails<'a, S>,
+/// A value consumed from the input, tied to its argument for error messages.
+pub struct Value<'a, S: ?Sized> {
     value: &'a S,
-) -> Result<T, Error>
-where
-    <T as FromStr>::Err: std::error::Error + Send + Sync + 'static,
-{
-    let value = value
-        .utf8()
-        .map_err(|e| Error::invalid(arg, &e.to_string()))?;
-    T::from_str(value).map_err(|e| Error::invalid(arg, &e.to_string()))
+    arg: ArgDetails<'a, S>,
+}
+
+impl<'a, S: MaybeUtf8 + ?Sized> Value<'a, S> {
+    /// Returns the value verbatim.
+    pub fn raw(self) -> &'a S {
+        self.value
+    }
+
+    /// Parses the value via [`FromStr`].
+    pub fn parse<T: FromStr>(self) -> Result<T, Error>
+    where
+        <T as FromStr>::Err: std::error::Error + Send + Sync + 'static,
+    {
+        let value = self
+            .value
+            .utf8()
+            .map_err(|e| Error::invalid(self.arg, &e.to_string()))?;
+        T::from_str(value).map_err(|e| Error::invalid(self.arg, &e.to_string()))
+    }
+}
+
+/// The next argument, consumed by parsing it into an [`Arg`] or taking it verbatim.
+#[must_use]
+pub struct NextArg<'p, 'a, S: ?Sized, P: ?Sized> {
+    parser: &'p mut P,
+    marker: PhantomData<&'a S>,
+}
+
+impl<'p, 'a, S: MaybeUtf8 + ?Sized, P: OptionParser<'a, S> + ?Sized> NextArg<'p, 'a, S, P> {
+    /// Parses the argument into a flag or positional, returning [`None`] at end of input.
+    pub fn parse(self) -> Result<Option<Arg<'a, S>>, Error> {
+        self.parser.parse_arg()
+    }
+
+    /// Consumes the argument verbatim as a positional, returning [`None`] at end of input.
+    pub fn raw(self) -> Result<Option<Value<'a, S>>, Error> {
+        self.parser.next_raw_arg()
+    }
 }
 
 /// Streaming parser for command-line flags and positional arguments.
@@ -239,14 +277,18 @@ impl<'a, S: MaybeUtf8 + ?Sized> ArgParser<'a, S> {
                 flag_type: FlagType::Short,
             },
         };
-        parser.next_arg();
+        parser.advance();
         parser
     }
 
-    fn next_arg(&mut self) {
+    fn advance(&mut self) {
         self.long_flag_value = None;
         self.short_flag_idx = None;
         self.raw_arg = self.raw_args.next().copied();
+    }
+
+    fn unexpected_value(&self) -> Error {
+        Error::new(format!("unexpected value for {}", self.arg.name()))
     }
 
     fn parse_named_flag(
@@ -261,87 +303,31 @@ impl<'a, S: MaybeUtf8 + ?Sized> ArgParser<'a, S> {
             self.arg = ArgDetails::flag(key, flag_type);
             self.long_flag_value = Some(arg.slice(idx + 1, bytes.len()));
         } else {
-            self.next_arg();
+            self.advance();
             self.arg = ArgDetails::flag(arg.slice(name_start, bytes.len()), flag_type);
         }
         Ok(Some(self.arg.arg))
     }
-
-    fn next_value(&mut self, take_next_arg: bool) -> Result<Option<&'a S>, Error> {
-        if let Arg::Positional(_) = self.arg.arg {
-            if self.long_flag_value.is_some() {
-                return Err(Error::new(format!(
-                    "unexpected value for {}",
-                    self.arg.name()
-                )));
-            }
-            self.positional_idx += 1;
-            self.arg.n = self.positional_idx;
-        } else {
-            self.arg.n += 1;
-            if let Some(value) = self.long_flag_value {
-                self.next_arg();
-                return Ok(Some(value));
-            }
-        }
-        if let Some(short_flag_idx) = self.short_flag_idx {
-            let arg = self.raw_arg.unwrap();
-            let bytes = arg.bytes();
-            if short_flag_idx < bytes.len() {
-                if bytes[short_flag_idx] == b'=' {
-                    self.next_arg();
-                    return Ok(Some(arg.slice(short_flag_idx + 1, bytes.len())));
-                }
-                for i in short_flag_idx + 1..bytes.len() {
-                    if bytes[i].is_ascii_alphabetic() {
-                        self.short_flag_idx = Some(i);
-                        return Ok(Some(arg.slice(short_flag_idx, i)));
-                    }
-                }
-                self.next_arg();
-                return Ok(Some(arg.slice(short_flag_idx, bytes.len())));
-            }
-            self.next_arg();
-        }
-        if !take_next_arg {
-            return Ok(None);
-        }
-        if self.raw_arg.is_none() {
-            self.next_arg();
-        }
-        if let Some(arg) = self.raw_arg {
-            self.next_arg();
-            return Ok(Some(arg));
-        }
-        Ok(None)
-    }
 }
 
-impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ArgParser<'a, S> {
+impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ArgParser<'a, S> {
     fn parse_arg(&mut self) -> Result<Option<Arg<'a, S>>, Error> {
         if let Some(short_flag_idx) = self.short_flag_idx {
             let arg = self.raw_arg.unwrap();
             let bytes = arg.bytes();
             if short_flag_idx < bytes.len() {
-                if bytes[short_flag_idx].is_ascii_alphabetic() {
-                    let name = arg.slice(short_flag_idx, short_flag_idx + 1);
-                    self.short_flag_idx = Some(short_flag_idx + 1);
-                    self.arg = ArgDetails::flag(name, FlagType::Short);
-                    return Ok(Some(self.arg.arg));
-                } else {
-                    return Err(Error::new(format!(
-                        "unexpected value for {}",
-                        self.arg.name()
-                    )));
+                if !bytes[short_flag_idx].is_ascii_alphabetic() {
+                    return Err(self.unexpected_value());
                 }
+                let name = arg.slice(short_flag_idx, short_flag_idx + 1);
+                self.short_flag_idx = Some(short_flag_idx + 1);
+                self.arg = ArgDetails::flag(name, FlagType::Short);
+                return Ok(Some(self.arg.arg));
             }
-            self.next_arg();
+            self.advance();
         }
         if self.long_flag_value.is_some() {
-            return Err(Error::new(format!(
-                "unexpected value for {}",
-                self.arg.name()
-            )));
+            return Err(self.unexpected_value());
         }
         match self.raw_arg {
             None => Ok(None),
@@ -357,7 +343,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ArgParser<'a, S> {
                     self.arg = ArgDetails::flag(name, FlagType::Short);
                     return Ok(Some(self.arg.arg));
                 }
-                self.next_arg();
+                self.advance();
                 self.positional_idx += 1;
                 self.arg = ArgDetails::positional(arg, self.positional_idx);
                 Ok(Some(self.arg.arg))
@@ -365,18 +351,68 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ArgParser<'a, S> {
         }
     }
 
-    fn optional_raw(&mut self) -> Result<Option<&'a S>, Error> {
-        let take_next_arg = matches!(self.arg.arg, Arg::Positional(_));
-        self.next_value(take_next_arg)
-    }
-
-    fn raw(&mut self) -> Result<&'a S, Error> {
-        match self.next_value(true)? {
-            Some(value) => Ok(value),
-            None => Err(Error::invalid(self.arg, "no value provided")),
+    fn next_raw_arg(&mut self) -> Result<Option<Value<'a, S>>, Error> {
+        if let Some(short_flag_idx) = self.short_flag_idx {
+            if short_flag_idx < self.raw_arg.unwrap().bytes().len() {
+                return Err(self.unexpected_value());
+            }
+            self.advance();
         }
+        if self.long_flag_value.is_some() {
+            return Err(self.unexpected_value());
+        }
+        let Some(arg) = self.raw_arg else {
+            return Ok(None);
+        };
+        self.advance();
+        self.positional_idx += 1;
+        self.arg = ArgDetails::positional(arg, self.positional_idx);
+        Ok(Some(Value {
+            value: arg,
+            arg: self.arg,
+        }))
     }
 
+    fn flag_value(&mut self, take_next_arg: bool) -> Result<Option<&'a S>, Error> {
+        if let Arg::Positional(_) = self.arg.arg {
+            return Ok(None);
+        }
+        self.arg.n += 1;
+        if let Some(value) = self.long_flag_value {
+            self.advance();
+            return Ok(Some(value));
+        }
+        if let Some(short_flag_idx) = self.short_flag_idx {
+            let arg = self.raw_arg.unwrap();
+            let bytes = arg.bytes();
+            if short_flag_idx < bytes.len() {
+                if bytes[short_flag_idx] == b'=' {
+                    self.advance();
+                    return Ok(Some(arg.slice(short_flag_idx + 1, bytes.len())));
+                }
+                for i in short_flag_idx + 1..bytes.len() {
+                    if bytes[i].is_ascii_alphabetic() {
+                        self.short_flag_idx = Some(i);
+                        return Ok(Some(arg.slice(short_flag_idx, i)));
+                    }
+                }
+                self.advance();
+                return Ok(Some(arg.slice(short_flag_idx, bytes.len())));
+            }
+            self.advance();
+        }
+        if !take_next_arg {
+            return Ok(None);
+        }
+        let Some(arg) = self.raw_arg else {
+            return Ok(None);
+        };
+        self.advance();
+        Ok(Some(arg))
+    }
+}
+
+impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ArgParser<'a, S> {
     fn arg(&self) -> ArgDetails<'a, S> {
         self.arg
     }
@@ -391,6 +427,7 @@ pub struct ConfigParser<'a, S: ?Sized> {
     source: &'a S,
     pos: usize,
     line_start: bool,
+    positional_idx: usize,
     arg: ArgDetails<'a, S>,
 }
 
@@ -401,6 +438,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> ConfigParser<'a, S> {
             source,
             pos: 0,
             line_start: true,
+            positional_idx: 0,
             arg: ArgDetails {
                 value: S::empty(),
                 n: 0,
@@ -444,15 +482,10 @@ impl<'a, S: MaybeUtf8 + ?Sized> ConfigParser<'a, S> {
             Ok(self.source.slice(start, i))
         }
     }
-}
 
-impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ConfigParser<'a, S> {
-    fn parse_arg(&mut self) -> Result<Option<Arg<'a, S>>, Error> {
+    fn skip_blank(&mut self) -> Option<u8> {
         loop {
-            let Some(b) = self.peek() else {
-                return Ok(None);
-            };
-            match b {
+            match self.peek()? {
                 b'#' => {
                     let bytes = self.source.bytes();
                     while self.pos < bytes.len() && bytes[self.pos] != b'\n' {
@@ -463,34 +496,59 @@ impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ConfigParser<'a, S> {
                     self.pos += 1;
                     self.line_start = true;
                 }
-                _ => {
-                    if self.line_start {
-                        let token = self.lex_token(b)?;
-                        let bytes = token.bytes();
-                        let dashes = bytes.iter().take(2).take_while(|&&b| b == b'-').count();
-                        let name = token.slice(dashes, bytes.len());
-                        self.arg = ArgDetails::flag(name, FlagType::Long);
-                        return Ok(Some(self.arg.arg));
-                    }
-                    let token = self.lex_token(b)?;
-                    return Err(Error::new(format!(
-                        "unexpected value for {}: {}",
-                        String::from_utf8_lossy(self.arg.value.bytes()),
-                        String::from_utf8_lossy(token.bytes())
-                    )));
-                }
+                b => return Some(b),
             }
         }
     }
+}
 
-    fn optional_raw(&mut self) -> Result<Option<&'a S>, Error> {
+impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ConfigParser<'a, S> {
+    fn parse_arg(&mut self) -> Result<Option<Arg<'a, S>>, Error> {
+        let Some(b) = self.skip_blank() else {
+            return Ok(None);
+        };
+        if self.line_start {
+            let token = self.lex_token(b)?;
+            let bytes = token.bytes();
+            let dashes = bytes.iter().take(2).take_while(|&&b| b == b'-').count();
+            let name = token.slice(dashes, bytes.len());
+            self.arg = ArgDetails::flag(name, FlagType::Long);
+            return Ok(Some(self.arg.arg));
+        }
+        let token = self.lex_token(b)?;
+        Err(Error::new(format!(
+            "unexpected value for {}: {}",
+            String::from_utf8_lossy(self.arg.value.bytes()),
+            String::from_utf8_lossy(token.bytes())
+        )))
+    }
+
+    fn next_raw_arg(&mut self) -> Result<Option<Value<'a, S>>, Error> {
+        let Some(b) = self.skip_blank() else {
+            return Ok(None);
+        };
+        let token = self.lex_token(b)?;
+        self.positional_idx += 1;
+        self.arg = ArgDetails::positional(token, self.positional_idx);
+        Ok(Some(Value {
+            value: token,
+            arg: self.arg,
+        }))
+    }
+
+    fn flag_value(&mut self, _: bool) -> Result<Option<&'a S>, Error> {
+        if let Arg::Positional(_) = self.arg.arg {
+            return Ok(None);
+        }
         self.arg.n += 1;
         match self.peek() {
             None | Some(b'#') | Some(b'\n') | Some(b'\r') => Ok(None),
             Some(b) => Ok(Some(self.lex_token(b)?)),
         }
     }
+}
 
+impl<'a, S: MaybeUtf8 + ?Sized> OptionParser<'a, S> for ConfigParser<'a, S> {
     fn arg(&self) -> ArgDetails<'a, S> {
         self.arg
     }
