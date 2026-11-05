@@ -258,37 +258,37 @@ impl<'p, 'a, S: MaybeUtf8 + ?Sized, P: OptionParser<'a, S> + ?Sized> NextArg<'p,
 
 /// Streaming parser for command-line flags and positional arguments.
 pub struct ArgParser<'a, S: ?Sized> {
-    raw_args: std::slice::Iter<'a, &'a S>,
-    raw_arg: Option<&'a S>,
+    args: &'a [&'a S],
+    idx: usize,
     short_flag_idx: Option<usize>,
     long_flag_value: Option<&'a S>,
-    positional_idx: usize,
     arg: ArgDetails<'a, S>,
 }
 
 impl<'a, S: MaybeUtf8 + ?Sized> ArgParser<'a, S> {
     /// Returns a parser over CLI-style arguments.
     pub fn new(args: &'a [&'a S]) -> Self {
-        let mut parser = Self {
-            raw_args: args.iter(),
-            raw_arg: None,
+        Self {
+            args,
+            idx: 0,
             short_flag_idx: None,
             long_flag_value: None,
-            positional_idx: 0,
             arg: ArgDetails {
                 n: 0,
                 arg: Arg::Positional(S::empty()),
                 flag_type: FlagType::Short,
             },
-        };
-        parser.advance();
-        parser
+        }
     }
 
     fn advance(&mut self) {
         self.long_flag_value = None;
         self.short_flag_idx = None;
-        self.raw_arg = self.raw_args.next().copied();
+        self.idx += 1;
+    }
+
+    fn raw_arg(&self) -> Option<&'a S> {
+        self.args.get(self.idx).copied()
     }
 
     fn unexpected_value(&self) -> Error {
@@ -317,7 +317,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> ArgParser<'a, S> {
 impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ArgParser<'a, S> {
     fn parse_arg(&mut self) -> Result<Option<Arg<'a, S>>, Error> {
         if let Some(short_flag_idx) = self.short_flag_idx {
-            let arg = self.raw_arg.unwrap();
+            let arg = self.raw_arg().unwrap();
             let bytes = arg.bytes();
             if short_flag_idx < bytes.len() {
                 if !bytes[short_flag_idx].is_ascii_alphabetic() {
@@ -333,7 +333,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ArgParser<'a, S> {
         if self.long_flag_value.is_some() {
             return Err(self.unexpected_value());
         }
-        match self.raw_arg {
+        match self.raw_arg() {
             None => Ok(None),
             Some(arg) => {
                 let bytes = arg.bytes();
@@ -347,9 +347,8 @@ impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ArgParser<'a, S> {
                     self.arg = ArgDetails::flag(name, FlagType::Short);
                     return Ok(Some(self.arg.arg));
                 }
+                self.arg = ArgDetails::positional(arg, self.idx + 1);
                 self.advance();
-                self.positional_idx += 1;
-                self.arg = ArgDetails::positional(arg, self.positional_idx);
                 Ok(Some(self.arg.arg))
             }
         }
@@ -357,7 +356,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ArgParser<'a, S> {
 
     fn next_raw_arg(&mut self) -> Result<Option<Value<'a, S>>, Error> {
         if let Some(short_flag_idx) = self.short_flag_idx {
-            if short_flag_idx < self.raw_arg.unwrap().bytes().len() {
+            if short_flag_idx < self.raw_arg().unwrap().bytes().len() {
                 return Err(self.unexpected_value());
             }
             self.advance();
@@ -365,12 +364,11 @@ impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ArgParser<'a, S> {
         if self.long_flag_value.is_some() {
             return Err(self.unexpected_value());
         }
-        let Some(arg) = self.raw_arg else {
+        let Some(arg) = self.raw_arg() else {
             return Ok(None);
         };
+        self.arg = ArgDetails::positional(arg, self.idx + 1);
         self.advance();
-        self.positional_idx += 1;
-        self.arg = ArgDetails::positional(arg, self.positional_idx);
         Ok(Some(Value {
             value: arg,
             arg: self.arg,
@@ -387,7 +385,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ArgParser<'a, S> {
             return Ok(Some(value));
         }
         if let Some(short_flag_idx) = self.short_flag_idx {
-            let arg = self.raw_arg.unwrap();
+            let arg = self.raw_arg().unwrap();
             let bytes = arg.bytes();
             self.advance();
             if short_flag_idx < bytes.len() {
@@ -397,7 +395,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> sealed::Parser<'a, S> for ArgParser<'a, S> {
         if !take_next_arg {
             return Ok(None);
         }
-        let Some(arg) = self.raw_arg else {
+        let Some(arg) = self.raw_arg() else {
             return Ok(None);
         };
         self.advance();
@@ -643,7 +641,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> std::fmt::Display for ArgDetails<'a, S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.arg {
             Arg::Positional(_) => {
-                write!(f, "{}{} positional", self.n, ordinal_suffix(self.n as i32))
+                write!(f, "{}{} argument", self.n, ordinal_suffix(self.n as i32))
             }
             Arg::Flag(name) => {
                 let dashes = match self.flag_type {
@@ -657,7 +655,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> std::fmt::Display for ArgDetails<'a, S> {
 }
 
 impl<'a, S: MaybeUtf8 + ?Sized> ArgDetails<'a, S> {
-    /// Returns a human-readable name like `--foo`, `-f`, or `2nd positional`.
+    /// Returns a human-readable name like `--foo`, `-f`, or `2nd argument`.
     pub fn name(&self) -> String {
         self.to_string()
     }
