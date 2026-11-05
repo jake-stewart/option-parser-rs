@@ -32,7 +32,7 @@ impl Error {
         let single = matches!(arg.arg, Arg::Positional(_)) || arg.n == 1;
         if single {
             Self {
-                message: format!("error parsing {}: {}", arg.name(), reason),
+                message: format!("error parsing {}: {}", arg, reason),
             }
         } else {
             Self {
@@ -40,7 +40,7 @@ impl Error {
                     "error parsing {}{} value for {}: {}",
                     arg.n,
                     ordinal_suffix(arg.n as i32),
-                    arg.name(),
+                    arg,
                     reason,
                 ),
             }
@@ -162,7 +162,7 @@ pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized>: sealed::Parser<'a, S> {
         if self.is_config() {
             Err(Error::new(format!(
                 "{} cannot be used as a config option",
-                self.arg().name()
+                self.arg()
             )))
         } else {
             Ok(())
@@ -204,8 +204,8 @@ pub trait OptionParser<'a, S: MaybeUtf8 + ?Sized>: sealed::Parser<'a, S> {
             ))
         } else {
             match arg.arg {
-                Arg::Positional(_) => Error::new(format!("unexpected {}", arg.name())),
-                Arg::Flag(_) => Error::new(format!("unexpected flag: {}", arg.name())),
+                Arg::Positional(_) => Error::new(format!("unexpected {}", arg)),
+                Arg::Flag(_) => Error::new(format!("unexpected flag: {}", arg)),
             }
         })
     }
@@ -292,7 +292,7 @@ impl<'a, S: MaybeUtf8 + ?Sized> ArgParser<'a, S> {
     }
 
     fn unexpected_value(&self) -> Error {
-        Error::new(format!("unexpected value for {}", self.arg.name()))
+        Error::new(format!("unexpected value for {}", self.arg))
     }
 
     fn parse_named_flag(
@@ -641,21 +641,24 @@ impl<'a, S: MaybeUtf8 + ?Sized> PartialEq<&str> for ArgDetails<'a, S> {
 
 impl<'a, S: MaybeUtf8 + ?Sized> std::fmt::Display for ArgDetails<'a, S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.name())
+        match self.arg {
+            Arg::Positional(_) => {
+                write!(f, "{}{} positional", self.n, ordinal_suffix(self.n as i32))
+            }
+            Arg::Flag(name) => {
+                let dashes = match self.flag_type {
+                    FlagType::Short => "-",
+                    FlagType::Long => "--",
+                };
+                write!(f, "{}{}", dashes, String::from_utf8_lossy(name.bytes()))
+            }
+        }
     }
 }
 
 impl<'a, S: MaybeUtf8 + ?Sized> ArgDetails<'a, S> {
     /// Returns a human-readable name like `--foo`, `-f`, or `2nd positional`.
     pub fn name(&self) -> String {
-        match self.arg {
-            Arg::Positional(_) => {
-                format!("{}{} positional", self.n, ordinal_suffix(self.n as i32))
-            }
-            Arg::Flag(name) => match self.flag_type {
-                FlagType::Short => format!("-{}", String::from_utf8_lossy(name.bytes())),
-                FlagType::Long => format!("--{}", String::from_utf8_lossy(name.bytes())),
-            },
-        }
+        self.to_string()
     }
 }
