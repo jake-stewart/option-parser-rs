@@ -29,7 +29,7 @@ impl std::error::Error for Error {}
 
 impl Error {
     fn invalid<S: MaybeUtf8 + ?Sized>(arg: ArgDetails<S>, reason: &str) -> Self {
-        let single = matches!(arg.arg, Arg::Positional(_)) || arg.n == 1;
+        let single = matches!(arg.arg, Arg::Positional(_)) || arg.n <= 1;
         if single {
             Self {
                 message: format!("error parsing {}: {}", arg, reason),
